@@ -8,24 +8,63 @@ standard library, touches no network, and produces identical bytes on
 every run, so the grader's two runs agree.
 """
 
+import hashlib
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 IMAGE = "entry.png"
+JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _fail(message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 1
 
 
 def run() -> int:
     here = Path(__file__).resolve().parent
     bundled = here / IMAGE
     if not bundled.is_file():
-        print(f"missing bundled image: {bundled}", file=sys.stderr)
-        return 1
+        return _fail(f"missing bundled image: {bundled}")
+    try:
+        data = bundled.read_bytes()
+    except OSError as exc:
+        return _fail(f"cannot read bundled image {bundled}: {exc}")
+    if len(data) < 3 or data[:3] != JPEG_MAGIC:
+        return _fail(f"bundled image {bundled} is not a JPEG (bad magic bytes)")
+    digest = hashlib.sha256(data).hexdigest()
+
     target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return _fail(f"cannot create output directory {target_dir}: {exc}")
     target = target_dir / IMAGE
-    data = bundled.read_bytes()
-    target.write_bytes(data)
+    # Write atomically: a failed or interrupted write must never leave a
+    # partial entry.png behind for the grader to read.
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".entry-", suffix=".png", dir=target_dir
+        )
+        try:
+            with os.fdopen(fd, "wb") as tmp:
+                tmp.write(data)
+            written = Path(tmp_name).read_bytes()
+            if len(written) != len(data) or (
+                hashlib.sha256(written).hexdigest() != digest
+            ):
+                return _fail("written copy does not match bundled image")
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        return _fail(f"cannot write output image {target}: {exc}")
     return 0
 
 
