@@ -57,6 +57,10 @@ def run() -> int:
             ):
                 return _fail("written copy does not match bundled image")
             os.replace(tmp_name, target)
+            # The grader reads /output as a different user, so the entry
+            # file must be world-readable. tempfile.mkstemp creates the
+            # temp file mode 0600 and os.replace preserves that mode.
+            os.chmod(target, 0o644)
         except BaseException:
             try:
                 Path(tmp_name).unlink(missing_ok=True)
@@ -65,6 +69,17 @@ def run() -> int:
             raise
     except OSError as exc:
         return _fail(f"cannot write output image {target}: {exc}")
+    # Post-write verification: the grader reads the output as a different
+    # user, so confirm the file is world-readable (mode 0644). Fail loudly
+    # instead of ever shipping an unreadable entry again.
+    try:
+        mode = target.stat().st_mode & 0o777
+    except OSError as exc:
+        return _fail(f"cannot stat output image {target}: {exc}")
+    if mode != 0o644:
+        return _fail(
+            f"output image {target} has mode {mode:03o}, expected 0644"
+        )
     return 0
 
 
